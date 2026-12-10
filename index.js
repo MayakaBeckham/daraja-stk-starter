@@ -8,6 +8,9 @@ app.use(express.json());
 const PORT = process.env.PORT || 5000;
 const BASE_URL = process.env.DARAJA_BASE_URL || "https://sandbox.safaricom.co.ke";
 
+// In-memory store keyed by CheckoutRequestID (swap for a DB in production)
+const transactions = new Map();
+
 function formatKenyanPhone(phone) {
   const cleaned = String(phone).trim().replace(/\s+/g, "");
   if (/^254[17]\d{8}$/.test(cleaned)) return cleaned;
@@ -80,19 +83,22 @@ app.post("/api/mpesa/stkpush", async (req, res) => {
     const token = await getAccessToken();
     const timestamp = getTimestamp();
     const password = buildPassword(shortCode, passkey, timestamp);
+    const roundedAmount = Math.round(parsedAmount);
+    const safeAccountRef = (accountReference || "StarterOrder").slice(0, 12);
+    const safeDesc = (transactionDesc || "STK Push Payment").slice(0, 13);
 
     const payload = {
       BusinessShortCode: shortCode,
       Password: password,
       Timestamp: timestamp,
       TransactionType: "CustomerPayBillOnline",
-      Amount: Math.round(parsedAmount),
+      Amount: roundedAmount,
       PartyA: formattedPhone,
       PartyB: shortCode,
       PhoneNumber: formattedPhone,
       CallBackURL: callbackUrl,
-      AccountReference: (accountReference || "StarterOrder").slice(0, 12),
-      TransactionDesc: (transactionDesc || "STK Push Payment").slice(0, 13),
+      AccountReference: safeAccountRef,
+      TransactionDesc: safeDesc,
     };
 
     const { data } = await axios.post(
@@ -105,6 +111,22 @@ app.post("/api/mpesa/stkpush", async (req, res) => {
         },
       }
     );
+
+    if (data.CheckoutRequestID) {
+      transactions.set(data.CheckoutRequestID, {
+        checkoutRequestId: data.CheckoutRequestID,
+        merchantRequestId: data.MerchantRequestID || null,
+        phoneNumber: formattedPhone,
+        amount: roundedAmount,
+        accountReference: safeAccountRef,
+        status: "PENDING",
+        resultCode: null,
+        resultDesc: null,
+        receiptNumber: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -138,8 +160,26 @@ app.post("/api/mpesa/callback", (req, res) => {
     receiptNumber = receiptItem?.Value || null;
   }
 
+  const existing = transactions.get(CheckoutRequestID);
+  const updatedRecord = {
+    ...(existing || {
+      checkoutRequestId: CheckoutRequestID,
+      createdAt: new Date().toISOString(),
+    }),
+    status: ResultCode === 0 ? "PAID" : "FAILED",
+    resultCode: ResultCode,
+    resultDesc: ResultDesc,
+    receiptNumber,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (CheckoutRequestID) {
+    transactions.set(CheckoutRequestID, updatedRecord);
+  }
+
   console.log("STK Callback Received:", {
     CheckoutRequestID,
+    status: updatedRecord.status,
     ResultCode,
     ResultDesc,
     receiptNumber,
@@ -148,6 +188,20 @@ app.post("/api/mpesa/callback", (req, res) => {
   return res.status(200).json({
     ResultCode: 0,
     ResultDesc: "Callback received successfully",
+  });
+});
+
+app.get("/api/mpesa/status/:checkoutRequestId", (req, res) => {
+  const record = transactions.get(req.params.checkoutRequestId);
+  if (!record) {
+    return res.status(404).json({
+      found: false,
+      error: "Transaction not found",
+    });
+  }
+  return res.status(200).json({
+    found: true,
+    transaction: record,
   });
 });
 
