@@ -120,6 +120,37 @@ app.post("/api/mpesa/stkpush", async (req, res) => {
   }
 });
 
+app.post("/api/mpesa/callback", (req, res) => {
+  const callback = req.body?.Body?.stkCallback;
+
+  if (!callback) {
+    console.log("Received unexpected callback payload:", req.body);
+    return res.status(200).json({ ResultCode: 0, ResultDesc: "Accepted" });
+  }
+
+  const { CheckoutRequestID, ResultCode, ResultDesc, CallbackMetadata } = callback;
+  let receiptNumber = null;
+
+  if (ResultCode === 0 && CallbackMetadata?.Item) {
+    const receiptItem = CallbackMetadata.Item.find(
+      (item) => item.Name === "MpesaReceiptNumber"
+    );
+    receiptNumber = receiptItem?.Value || null;
+  }
+
+  console.log("STK Callback Received:", {
+    CheckoutRequestID,
+    ResultCode,
+    ResultDesc,
+    receiptNumber,
+  });
+
+  return res.status(200).json({
+    ResultCode: 0,
+    ResultDesc: "Callback received successfully",
+  });
+});
+
 app.listen(PORT, () => {
   console.log(`Server listening on port ${PORT}`);
 });
